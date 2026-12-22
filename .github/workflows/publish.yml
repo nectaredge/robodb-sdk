@@ -1,0 +1,49 @@
+# A tag publishes one package to PyPI: python-v0.2.1 for robodb, mcp-v0.1.0 for robodb-mcp. No key is kept anywhere: PyPI
+# trusts this file in this repository, once for each package, told apart by the environment.
+name: publish
+on:
+  push:
+    tags: ["python-v*", "mcp-v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      folder: ${{ steps.which.outputs.folder }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - id: which
+        name: The tag says the package and its version
+        run: |
+          folder="${GITHUB_REF_NAME%%-v*}"
+          grep -qx "version = \"${GITHUB_REF_NAME#*-v}\"" "$folder/pyproject.toml"
+          grep -qxF "__version__ = \"${GITHUB_REF_NAME#*-v}\"" "$folder"/robodb*/__init__.py
+          echo "folder=$folder" >> "$GITHUB_OUTPUT"
+      - run: python python/tests/test_client.py
+      - run: pip install ./python ./mcp && python mcp/tests/test_server.py
+        env:
+          ROBODB_NEED_MCP: "1"
+      - run: pip install build twine && python -m build --outdir dist "${{ steps.which.outputs.folder }}" && twine check --strict dist/*
+      - name: It installs with what is on PyPI (robodb-mcp needs its robodb there first)
+        run: python -m venv /tmp/new && /tmp/new/bin/pip install dist/*.whl
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: ${{ needs.build.outputs.folder == 'python' && 'pypi-robodb' || 'pypi-robodb-mcp' }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

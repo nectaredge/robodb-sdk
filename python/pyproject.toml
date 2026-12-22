@@ -9,8 +9,7 @@ description = "In-context examples for your robot, from the RoboDB API"
 readme = "README.md"
 requires-python = ">=3.8"
 dependencies = []
-# "Private ::" makes PyPI refuse an upload. It goes when the package is published there.
-classifiers = ["License :: OSI Approved :: Apache Software License", "Private :: Do Not Upload"]
+classifiers = ["License :: OSI Approved :: Apache Software License"]
 
 [project.urls]
 Homepage = "https://robodb.app/developers"

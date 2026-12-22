@@ -60,12 +60,10 @@ you: the message says so.
 
 ## Installing it
 
-Not on PyPI yet:
-
 ```bash
-pip install "robodb @ git+https://github.com/nectaredge/robodb-sdk#subdirectory=python"
+pip install robodb
 ```
 
 Tests: `python3 tests/test_client.py` in this folder (a stand-in server, no network).
 
-An agent can also use RoboDB with no code, through the [MCP server](../mcp/) beside this folder.
+An agent can also use RoboDB with no code, through the [MCP server](https://github.com/nectaredge/robodb-sdk/tree/main/mcp), `robodb-mcp`.

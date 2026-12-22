@@ -12,24 +12,24 @@ and saves their recorded actions, with no code. It runs on your own computer and
 | `list_robots` | The robot families a search can be limited to | No |
 | `get_usage` | Searches used, and the limit | No |
 
-A program that drives a robot should use the [Python client](../python/README.md) instead: it puts demonstrations into
+A program that drives a robot should use the [Python client](https://github.com/nectaredge/robodb-sdk/tree/main/python) instead: it puts demonstrations into
 the model's prompt itself, and recorded actions are too long to pass through a conversation.
 
 ## Setting it up
 
 1. Make a key on https://robodb.app/account, under API keys.
-2. Add the server to your agent. It is not on PyPI yet, so this runs it from GitHub, with
+2. Add the server to your agent. This runs it with
    [uv](https://docs.astral.sh/uv/). For Claude Code:
 
 ```bash
-claude mcp add robodb -e ROBODB_API_KEY=rdb_... -- uvx --from "git+https://github.com/nectaredge/robodb-sdk#subdirectory=mcp" robodb-mcp
+claude mcp add robodb -e ROBODB_API_KEY=rdb_... -- uvx robodb-mcp
 ```
 
 For a program that takes a JSON file:
 
 ```json
 {"mcpServers": {"robodb": {"command": "uvx",
-                           "args": ["--from", "git+https://github.com/nectaredge/robodb-sdk#subdirectory=mcp", "robodb-mcp"],
+                           "args": ["robodb-mcp"],
                            "env": {"ROBODB_API_KEY": "rdb_..."}}}}
 ```
 

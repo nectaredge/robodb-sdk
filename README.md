@@ -12,7 +12,7 @@ the best ones to your model as in-context examples. These are the two ways to ca
 Both need an API key, which you make on https://robodb.app/account.
 
 ```bash
-pip install "robodb @ git+https://github.com/nectaredge/robodb-sdk#subdirectory=python"
+pip install robodb
 ```
 
 ```python
