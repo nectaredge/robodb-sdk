@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "robodb-mcp"
+version = "0.1.0"
+description = "An MCP server for RoboDB: an agent finds robot demonstrations and their recorded actions"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["robodb>=0.2.0,<0.3", "mcp>=2.4,<3"]
+# "Private ::" makes PyPI refuse an upload. It goes when the package is published there.
+classifiers = ["License :: OSI Approved :: Apache Software License", "Private :: Do Not Upload"]
+
+[project.urls]
+Homepage = "https://robodb.app/developers"
+Source = "https://github.com/nectaredge/robodb-sdk"
+
+[project.scripts]
+robodb-mcp = "robodb_mcp:main"
+
+[tool.setuptools]
+packages = ["robodb_mcp"]
+
+# In a checkout, uv takes the client from beside this folder; an installed package takes it from PyPI.
+[tool.uv.sources]
+robodb = { path = "../python", editable = true }
