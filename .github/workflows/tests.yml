@@ -6,14 +6,12 @@ jobs:
   client:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        python: ["3.9", "3.13"]
+        python: ["3.8", "3.13"]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python }}
-      - run: python python/tests/test_client.py
+      - run: pipx run uv run --no-project --python ${{ matrix.python }} python python/tests/test_client.py     # uv: GitHub has no 3.8
   mcp:
     runs-on: ubuntu-latest
     steps:
