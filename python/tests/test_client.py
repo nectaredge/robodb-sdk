@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import robodb  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+MP4 = b"\x00\x00\x00\x18ftypisom" + b"\x00" * 12
 
 
 class StandIn(BaseHTTPRequestHandler):
@@ -44,9 +45,12 @@ class StandIn(BaseHTTPRequestHandler):
             return self.answer(200, dict(examples=[dict(rank=1, id="ep_1_" + "0" * 24, task="put it in", frames=dict(first=base + "/frame/1/0", last=base + "/frame/1/1"),
                                                         actions=dict(fps=30, rate=10, columns={}))],
                                          effort=dict(asked="medium", used="medium"), usage=dict(searches_used=1, search_limit=10)))
+        if self.path.startswith("/api/v1/episodes/") and "/video" in self.path:
+            data = MP4 + self.path.partition("?")[2].encode()
+            self.send_response(200); self.send_header("Content-Type", "video/mp4"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
         if self.path.startswith("/api/v1/episodes/"):
             return self.answer(200, dict(id=self.path.split("/")[4], fps=30, rate=30, steps=2, timestamp=[0, 0.03], columns={}))
-        if self.path == "/frame/1/0":
+        if self.path.split("?")[0] == "/frame/1/0":
             data = b"\xff\xd8\xffjpeg"
             self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
         if self.path == "/api/v1/robots":
@@ -295,6 +299,80 @@ class Client(unittest.TestCase):
         blocked = Path(folder.name) / "file"; blocked.write_text("")
         c.cache_dir = str(blocked / "in")
         self.assertEqual(c.search("x").examples[0].first_frame(), b"\xff\xd8\xffjpeg", "a cache that cannot be written stops nothing")
+
+
+    def test_the_video_of_an_example(self):
+        folder = tempfile.TemporaryDirectory(); self.addCleanup(folder.cleanup)
+        ex = self.c.search("x").examples[0]
+        self.assertEqual(ex.video(), MP4)
+        method, path, auth, _ = StandIn.seen[-1]
+        self.assertEqual((method, path, auth), ("GET", f"/api/v1/episodes/{ex.id}/video", "Bearer rdb_" + "a" * 64), "the key goes with it, and no camera is named")
+        out = Path(folder.name) / "wrist.mp4"
+        self.assertEqual(ex.video("wrist", path=out), str(out))
+        self.assertEqual((out.read_bytes(), StandIn.seen[-1][1]), (MP4 + b"camera=wrist", f"/api/v1/episodes/{ex.id}/video?camera=wrist"))
+        self.assertEqual(os.listdir(folder.name), ["wrist.mp4"], "written whole, and nothing left beside it")
+        self.assertEqual(self.c.video(ex.id, "top"), MP4 + b"camera=top")
+        with self.assertRaises(OSError):
+            ex.video(path=Path(folder.name) / "no-such-folder" / "x.mp4")
+        direct = Path(folder.name) / "direct.mp4"
+        self.assertEqual((self.c.video(ex.id, "top", path=direct), direct.read_bytes()), (str(direct), MP4 + b"camera=top"))
+        self.assertEqual(direct.stat().st_mode & 0o777, Path(folder.name, "wrist.mp4").stat().st_mode & 0o777)
+        asked = len(StandIn.seen)
+        with self.assertRaises(FileNotFoundError):          # a folder that is not there is your own error, said as it is
+            self.c.video(ex.id, "top", path=Path(folder.name) / "no-such-folder" / "x.mp4")
+        self.assertEqual(len(StandIn.seen), asked + 1, "and the video is not fetched again for it")
+        self.assertEqual(sorted(os.listdir(folder.name)), ["direct.mp4", "wrist.mp4"])
+
+    def test_a_video_kept_elsewhere_is_fetched_there_without_the_key(self):
+        ex = self.c.search("x").examples[0]
+        ex["videos"] = [dict(camera="wrist", url="x", frames=90, fps=30.0, every=1)]     # what the search said of it
+        StandIn.plan = [(302, {}, [("Location", self.c.base_url + "/frame/1/0?frames=30&fps=10&every=3")])]      # where the file is kept: another address
+        self.assertEqual(ex.video("wrist"), b"\xff\xd8\xffjpeg")
+        asked, there = StandIn.seen[-2], StandIn.seen[-1]
+        self.assertEqual((asked[1], asked[2]), (f"/api/v1/episodes/{ex.id}/video?camera=wrist", "Bearer rdb_" + "a" * 64))
+        self.assertEqual((there[1].split("?")[0], there[2]), ("/frame/1/0", None), "the key is for RoboDB alone")
+        self.assertEqual(ex.videos[0], dict(camera="wrist", url="x", frames=30, fps=10.0, every=3), "what RoboDB said of the file it gave replaces what the search said")
+        self.assertEqual(self.c._video(ex.id, "top")[1], {}, "an answer that says nothing of its frames changes nothing")
+        StandIn.plan = [(302, {}, [("Location", self.c.base_url + "/frame/1/0?frames=30&fps=10&every=3")])]
+        self.assertEqual(self.c.video(ex.id, "wrist", timeline=True), (b"\xff\xd8\xffjpeg", dict(frames=30, fps=10.0, every=3)),
+                         "by its id alone: the bytes, and with them which recorded step each frame is")
+        self.assertEqual(self.c.video(ex.id, "top", timeline=True)[1], {})
+        for wrong in ("frames=-5&fps=10&every=3", "frames=30&fps=nan&every=3", "frames=30&fps=inf&every=3", "frames=30&fps=10&every=0", "frames=30&fps=0&every=1"):
+            StandIn.plan = [(302, {}, [("Location", self.c.base_url + "/frame/1/0?" + wrong)])]
+            self.assertEqual(self.c.video(ex.id, "wrist", timeline=True)[1], {}, f"{wrong}: a count or a rate that is no number above zero says nothing")
+
+    def test_a_video_being_prepared_is_asked_for_again_and_a_refusal_carries_its_type(self):
+        ex = self.c.search("x").examples[0]
+        busy = (503, dict(error=dict(type="unavailable", message="This video is being prepared, or too many are. Try again shortly.")), [("Retry-After", "7")])
+        StandIn.plan = [busy]
+        with mock.patch.object(robodb.time, "sleep") as slept:
+            self.assertEqual(ex.video("wrist"), MP4 + b"camera=wrist")
+        slept.assert_called_once_with(7)
+        StandIn.plan = [busy, busy]
+        with mock.patch.object(robodb.time, "sleep"), self.assertRaises(robodb.RoboDBError) as caught:
+            ex.video("wrist")
+        self.assertEqual((caught.exception.status, caught.exception.type, caught.exception.retry_after), (503, "unavailable", 7))
+        for status, kind in ((404, "not_available"), (429, "video_limit_reached"), (400, "invalid_request")):
+            StandIn.plan = [(status, dict(error=dict(type=kind, message="no")))]
+            with self.assertRaises(robodb.RoboDBError) as caught:
+                ex.video("wrist")
+            self.assertEqual((caught.exception.status, caught.exception.type), (status, kind))
+
+    def test_the_cache_keeps_a_video_by_its_camera(self):
+        folder = tempfile.TemporaryDirectory(); self.addCleanup(folder.cleanup)
+        c = robodb.RoboDB(api_key="rdb_" + "a" * 64, base_url=self.c.base_url, cache_dir=folder.name)
+        ex = c.search("x").examples[0]
+        first = (ex.video(), ex.video("wrist")); asked = len(StandIn.seen)
+        self.assertEqual((ex.video(), ex.video("wrist")), first)
+        self.assertEqual(len(StandIn.seen), asked, "nothing was asked for again")
+        self.assertNotEqual(first[0], first[1], "each camera has its own file")
+        for f in Path(folder.name).iterdir():
+            f.write_bytes(b"not a video")
+        self.assertEqual(ex.video(), first[0], "a damaged file is fetched again")
+        self.assertEqual(len(StandIn.seen), asked + 1)
+        ex["videos"] = [dict(camera="wrist", url="x", frames=30, fps=10.0, every=3)]      # the search now says another timeline for it
+        ex.video("wrist")
+        self.assertEqual(len(StandIn.seen), asked + 2, "a video with another timeline is another file: the kept one is not taken for it")
 
 
 class Context(unittest.TestCase):

@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "robodb-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "An MCP server for RoboDB: an agent finds robot demonstrations and their recorded actions"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["robodb>=0.2.1,<0.3", "mcp>=2.4,<3"]
+dependencies = ["robodb>=0.2.2,<0.3", "mcp>=2.4,<3"]
 classifiers = ["License :: OSI Approved :: Apache Software License"]
 
 [project.urls]

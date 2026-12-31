@@ -24,6 +24,7 @@ jobs:
           grep -qxF "__version__ = \"${GITHUB_REF_NAME#*-v}\"" "$folder"/robodb*/__init__.py
           echo "folder=$folder" >> "$GITHUB_OUTPUT"
       - run: python python/tests/test_client.py
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg      # the MCP server's tests read a video's frames with it
       - run: pip install ./python ./mcp && python mcp/tests/test_server.py
         env:
           ROBODB_NEED_MCP: "1"

@@ -19,6 +19,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg      # get_frames reads a video's frames with it
       - run: pip install ./python ./mcp
       - run: python mcp/tests/test_server.py
         env:

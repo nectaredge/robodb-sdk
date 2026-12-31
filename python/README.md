@@ -47,10 +47,39 @@ for ex in found.examples:
 print(found.usage)                      # {"searches_used": 1, "search_limit": 10}
 ```
 
-`client.actions(id)`, `client.frame(id, "first")`, `client.robots()` and `client.usage()` are the other calls. Only a
-search is counted. The routes and fields are described on https://robodb.app/developers.
+`client.actions(id)`, `client.frame(id, "first")`, `client.video(id, camera)` (with `timeline=True` also which recorded
+step each frame is), `client.robots()` and `client.usage()` are
+the other calls. Only a search is counted. The routes and fields are described on https://robodb.app/developers.
 
-**A cache.** `RoboDB(cache_dir="~/.cache/robodb")` keeps the actions and pictures of examples on disk, so a robot does not
+## The whole recording
+
+```python
+ex = found.examples[0]
+print(ex.cameras, ex.fps)                    # ["front", "wrist"] 30.0: the first is the camera the example was found by
+for v in ex.videos:                          # the cameras you can get now, and how their frames lie among the steps
+    ex.video(v["camera"], path=v["camera"] + ".mp4")       # an MP4 file; without path you get the bytes
+    print(v["camera"], v["frames"], v["fps"], v["every"])  # frame j of this video is recorded step j * every
+actions = ex.actions()                       # step k is at actions.timestamp[k] == k / ex.fps
+```
+
+Every frame of a video is the frame of one recorded step, so you choose the moments yourself (when the gripper closes,
+every second, the last frame) from the actions, and take those frames from each camera with the video library you
+already use. A video with `every` 1 has a frame for each step; one with `every` 3 has a frame for every third. The
+camera an example was found by has a frame for every step, at up to 640 pixels; the other cameras have up to 480 pixels
+and a frame for every n-th step, which leaves 10 frames a second or a few more (every third step of a recording at 30
+a second, every step of one at 15). `ex.fps` is the rate of the recorded actions; each of `ex.videos` has its own
+`fps`. RoboDB answers `not_available` (a `RoboDBError`) for a camera that is not in `videos`. A key gets 30 videos a
+minute and 500 different videos a day.
+
+## Licences
+
+Every example comes from a dataset somebody published, under the licence they chose: `ex.license` (such as
+`"apache-2.0"` or `"cc-by-4.0"`), `ex.license_url`, and `ex.changes`, what RoboDB changed (the video is cut to the
+demonstration and encoded again). When `ex.attribution` is not `None`, the licence asks you to credit the dataset
+wherever you show or pass on its pictures, video or actions: `ex.attribution["text"]` is a line that does so, and
+`ex.dataset` and `ex.source_url` name it.
+
+**A cache.** `RoboDB(cache_dir="~/.cache/robodb")` keeps the actions, pictures and videos of examples on disk, so a robot does not
 fetch them again. After a day (`cache_days=1`) they are fetched anew. Searches are never kept, and files are never
 removed: delete the folder when you like.
 

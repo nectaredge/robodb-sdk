@@ -8,12 +8,15 @@
         print(ex.rank, ex.task, ex.robot_name)
         actions = ex.actions()                          # recorded actions: fps, timestamp, columns
         picture = ex.first_frame()                      # the bytes of a picture
+        ex.video(path="demo.mp4")                       # the whole recording; ex.video("wrist", ...) for another camera
 
     blocks = found.context("anthropic")                 # the same examples as content for a model's prompt
                                                         # ("openai", "openai-chat" or "text": context.py)
 
 Standard library only. Answers are dictionaries, with attribute access for convenience (ex.task == ex["task"]).
 One exception: ex.actions() fetches an example's actions; the ones a search included are ex["actions"].
+Each example says its licence (ex.license, ex.license_url) and, where the licence asks for it, whom to credit
+(ex.attribution).
 """
 import base64
 import errno
@@ -31,7 +34,7 @@ import urllib.request
 
 from .context import build as _context, known_picture as _known_picture
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 __all__ = ["RoboDB", "RoboDBError", "Example", "SearchResult"]
 
 DEFAULT_URL = "https://robodb.app"
@@ -55,8 +58,12 @@ class _Answer(dict):
 
 
 class Example(_Answer):
-    """One example of a search: rank, id, task, robot, robot_name, duration_s, frames, clip, actions_url, dataset, and
-    arms (how many it recorded, how many did the task, and which arm when one of two did)."""
+    """One example of a search: rank, id, task, robot, robot_name, duration_s, frames, clip, actions_url, dataset,
+    arms (how many it recorded, how many did the task, and which arm when one of two did), its cameras (the one it was
+    found by is `camera`, and first in `cameras`), fps (of the recording and its actions), video_url, videos (the
+    cameras that can be fetched now, each with camera, url, frames, fps and every: frame j of that video is recorded
+    step j * every), and its licence: license, license_url, changes (what RoboDB changed) and attribution (None, or whom
+    the licence asks you to credit: dataset, source_url, text)."""
     _client = None
     _arms = None             # the arms the search was made for: 1 gives one arm's values of a two-arm recording
 
@@ -88,6 +95,24 @@ class Example(_Answer):
     def last_frame(self):
         """The last picture of the recording, as bytes."""
         return self._client._kept(self._cache_name("last"), lambda: self._client._fetch(self["frames"]["last"]), _known_picture)
+
+    def video(self, camera=None, path=None):
+        """The whole recording of one camera as an MP4 file. Every frame is the frame of one recorded step: frame j
+        is step j * every of actions(), where `every` is in `videos` for that camera (1: a frame for each step).
+        camera: one of `videos`; left out, the camera the example was found by. path: a file to write it to, and the
+        path comes back; left out, the bytes. Not counted as a search."""
+        entry = next((v for v in self.get("videos") or [] if isinstance(v, dict) and v.get("camera") == (camera or self.get("camera"))), None)
+        told = [entry.get(k) for k in ("frames", "fps", "every")] if entry else None       # a video with another timeline is another file
+        seen = {}
+
+        def fetch():
+            data, timeline = self._client._video(self["id"], camera)
+            seen.update(timeline)
+            return data
+        data = self._client._kept(self._cache_name("video", camera, told), fetch, _is_mp4)
+        if entry is not None and seen:      # what RoboDB said of the file it gave, should it differ from what the search said
+            entry.update(seen)
+        return _written(data, path)
 
 
 class SearchResult(_Answer):
@@ -134,6 +159,47 @@ def _is_json(data):
         return False
 
 
+def _timeline(response):
+    """What an answer says of a video's frames: in the address it ended at (after a redirect to where the file is
+    kept), or in RoboDB's own headers. {} when it says nothing."""
+    said = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(response.geturl()).query).items()}
+    if "every" not in said:
+        said = {k: response.headers.get(h) for k, h in (("frames", "X-RoboDB-Frames"), ("fps", "X-RoboDB-FPS"), ("every", "X-RoboDB-Every"))}
+    out = {}
+    try:
+        for k, kind in (("frames", int), ("fps", float), ("every", int)):
+            if said.get(k):
+                out[k] = kind(said[k])
+    except ValueError:
+        return {}
+    if not all(v == v and 0 < v < float("inf") for v in out.values()):      # a count or a rate is a number above zero, whoever answered
+        return {}
+    return out if "every" in out else {}
+
+
+def _is_mp4(data):
+    return len(data) > 12 and data[4:8] == b"ftyp"
+
+
+def _written(data, path):
+    """The bytes, or the path once they are in that file: written whole or not at all, as any file you make is."""
+    if path is None:
+        return data
+    path = os.path.expanduser(os.fspath(path))
+    part = f"{path}.{os.getpid()}.part"
+    try:
+        with open(part, "wb") as f:
+            f.write(data)
+        os.replace(part, path)
+    except OSError:
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+        raise
+    return path
+
+
 def _never_sent(e):
     """True when the connection was never made, so RoboDB cannot have seen the request."""
     reason = getattr(e, "reason", None)
@@ -173,12 +239,15 @@ def _spare_certificates():
         return None
 
 
-def _open(url, timeout, **request):
+def _open(url, timeout, only_here=None, **request):
     """urlopen, asked once more with other certificates when this Python has none. A connection refused for its
     certificate never carried the request, unless another server took it first and redirected: then it is not sent again,
-    and the error is marked `redirected`."""
+    and the error is marked `redirected`. only_here: headers for this address alone, which a redirect does not carry on
+    (the key, when the answer may be a redirect to a file kept elsewhere)."""
     chosen = urllib.request._opener             # an opener the program installed, or the one an earlier urlopen kept: it decides alone
     first = urllib.request.Request(url, **request)
+    for name, value in (only_here or {}).items():
+        first.add_unredirected_header(name, value)
     try:
         return (chosen or urllib.request.build_opener()).open(first, timeout=timeout)
     except urllib.error.HTTPError:
@@ -189,6 +258,8 @@ def _open(url, timeout, **request):
         if context is None:
             raise
     again = urllib.request.Request(url, **request)
+    for name, value in (only_here or {}).items():
+        again.add_unredirected_header(name, value)
     try:
         return urllib.request.build_opener(urllib.request.HTTPSHandler(context=context)).open(again, timeout=timeout)
     except urllib.error.HTTPError:
@@ -339,6 +410,46 @@ class RoboDB:
             query["arms"] = arms
         path = f"/api/v1/episodes/{urllib.parse.quote(example_id, safe='')}/actions?" + urllib.parse.urlencode(query)
         return _Answer(self._call("GET", path))
+
+    def video(self, example_id, camera=None, path=None, timeline=False):
+        """The whole recording of an example, one camera, as an MP4 file, by its id: the bytes, or with path the file
+        it was written to. camera: one of the example's cameras; left out, the one it was found by. Not counted as a
+        search. RoboDB may answer with a redirect to where the file is kept; the key is not sent there. A "being
+        prepared" answer is tried again. timeline=True: also what RoboDB said of the file, as a second value:
+        {"frames", "fps", "every"}, where frame j is recorded step j * every (an example of a search has the same in
+        its `videos`)."""
+        data, said = self._video(example_id, camera)
+        out = _written(data, path)       # a file that cannot be written is an OSError of yours, not a failed fetch
+        return (out, said) if timeline else out
+
+    def _video(self, example_id, camera=None):
+        """(the bytes, what RoboDB said of them: frames, fps and every, where it said)."""
+        url = f"{self.base_url}/api/v1/episodes/{urllib.parse.quote(example_id, safe='')}/video"
+        if camera:
+            url += "?" + urllib.parse.urlencode({"camera": camera})
+        for attempt in range(self.retries + 1):
+            try:
+                with _open(url, self.timeout, only_here={"Authorization": "Bearer " + self.api_key}, headers={"User-Agent": self._agent}) as r:
+                    return r.read(), _timeline(r)
+            except urllib.error.HTTPError as e:
+                try:
+                    body = json.loads(e.read())
+                    err = (body.get("error") if isinstance(body, dict) else None) or {}
+                except ValueError:
+                    err = {}
+                if not isinstance(err, dict):
+                    err = dict(message=str(err))
+                wait = e.headers.get("Retry-After")
+                wait = int(wait) if wait and wait.isdigit() else None
+                if e.code == 503 and attempt < self.retries:
+                    time.sleep(min(5 if wait is None else wait, 30))
+                    continue
+                raise RoboDBError(e.code, err.get("type", "error"), str(err.get("message", e.reason)), wait) from None
+            except (OSError, http.client.HTTPException) as e:
+                if not _is_certificate(e) and attempt < self.retries:
+                    time.sleep(2)
+                    continue
+                raise RoboDBError(0, "connection_error", _unreachable(e)) from None
 
     def robots(self):
         """The robot families that can be asked for: [{"id": "so101", "name": ...}, ...]."""
