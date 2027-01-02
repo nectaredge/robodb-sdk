@@ -50,7 +50,7 @@ the actions and cut the pictures yourself.
   still saves.
 - `search_examples` lists, as `videos`, the cameras whose video can be had now. Today that is the camera an example was
   found by; the other cameras follow.
-- Fetching a video is not a search. A key gets 30 videos a minute and 500 different videos a day.
+- Fetching a video is not a search. A key gets 600 videos a minute and 20,000 different videos a day.
 
 ## Licences
 

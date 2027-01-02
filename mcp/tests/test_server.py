@@ -76,7 +76,7 @@ class StandIn(BaseHTTPRequestHandler):
         if self.path == "/api/v1/examples/search":
             return self.answer(200, dict(examples=[dict(rank=1, id=ID, task="pick\nup " * 3000, robot="so101", robot_name="SO-101 family", duration_s=30.0,
                                                         frames=dict(first="https://r/1", last="https://r/2"), clip=None, dataset="Community dataset", **cls.more)],
-                                         effort=dict(asked="medium", used="low"), usage=dict(searches_used=4, search_limit=10)))
+                                         effort=dict(asked="medium", used="low", reason="the task description does not say what should be moved or changed"), usage=dict(searches_used=4, search_limit=10)))
         if self.path.endswith("/first"):
             return self.answer(200, JPEG)
         if self.path.startswith("/api/v1/frames/"):
@@ -146,7 +146,7 @@ class Server(unittest.TestCase):
         self.assertEqual((answer["examples"][0]["id"], answer["examples"][0]["seconds"]), (ID, 30.0))
         self.assertLess(len(text), 1000, "a caption of thousands of characters is cut")
         self.assertIn("get_frames", robodb_mcp.INSTRUCTIONS); self.assertIn("licence", robodb_mcp.INSTRUCTIONS)
-        self.assertEqual(answer["note"], "4 searches used of 10. This search ran at low effort: RoboDB could not give the effort asked for just now.")
+        self.assertEqual(answer["note"], "4 searches used of 10. This search ran at low effort, not medium: the task description does not say what should be moved or changed.")
 
     def test_a_search_says_the_cameras_and_the_licence(self):
         StandIn.more = dict(camera="front", cameras=["front", "wrist", "si\nde"], fps=30.0, **LICENCE,

@@ -3,7 +3,7 @@
     from robodb import RoboDB
 
     client = RoboDB()                                   # reads the key from ROBODB_API_KEY
-    found = client.search("put the red cube in the red box", image="scene.jpg", robot="so101", k=3)
+    found = client.search("put the red cube in the red box", image="scene.jpg", robot="so101", k=10, effort="high")
     for ex in found.examples:
         print(ex.rank, ex.task, ex.robot_name)
         actions = ex.actions()                          # recorded actions: fps, timestamp, columns
@@ -12,6 +12,9 @@
 
     blocks = found.context("anthropic")                 # the same examples as content for a model's prompt
                                                         # ("openai", "openai-chat" or "text": context.py)
+
+    found.report(used=found.examples[:1], agent="done", user="success",     # afterwards: how the run went,
+                 files={"turn_01.jpg": "run/turn_01.jpg"})                  # with its pictures
 
 Standard library only. Answers are dictionaries, with attribute access for convenience (ex.task == ex["task"]).
 One exception: ex.actions() fetches an example's actions; the ones a search included are ex["actions"].
@@ -34,7 +37,7 @@ import urllib.request
 
 from .context import build as _context, known_picture as _known_picture
 
-__version__ = "0.2.2"
+__version__ = "0.2.3"
 __all__ = ["RoboDB", "RoboDBError", "Example", "SearchResult"]
 
 DEFAULT_URL = "https://robodb.app"
@@ -116,7 +119,12 @@ class Example(_Answer):
 
 
 class SearchResult(_Answer):
-    """examples (best first), effort (asked and used) and usage (searches used, and the limit)."""
+    """examples (best first), effort (asked and used), usage (searches used, and the limit) and search_id, by which
+    a report names this search."""
+
+    def report(self, used, agent=None, user=None, **more):
+        """Tells RoboDB how the run went that used this search: RoboDB.report, with this search."""
+        return self._client.report(self, used, agent=agent, user=user, **more)
 
     def context(self, format="anthropic", k=None, images="inline", max_steps=60, columns=("action",)):
         """The first k examples (all when left out) as content for a model's prompt; see robodb/context.py."""
@@ -278,6 +286,34 @@ def _unreachable(e):
     return f"RoboDB could not be reached: {reason}"
 
 
+_FILE_KINDS = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".mp4": "video/mp4"}
+_FILE_BYTES = {"image/jpeg": 10_000_000, "image/png": 10_000_000, "image/webp": 10_000_000, "video/mp4": 200_000_000}
+
+
+def _run_files(files):
+    """[(name, type, size, the bytes or the path)] for the files of a run, checked before anything is sent. ValueError
+    says what is wrong with which file; a path that is not there raises as open() would."""
+    out = []
+    for name, value in files.items():
+        kind = _FILE_KINDS.get(os.path.splitext(str(name))[1].lower())
+        if not isinstance(name, str) or kind is None:
+            raise ValueError(f"{name}: a file of a run is a picture (.jpg, .jpeg, .png, .webp) or an MP4 video (.mp4)")
+        if os.path.basename(name) != name or name.startswith("."):
+            raise ValueError(f"{name}: give the file's name without a folder (the path is the value)")
+        if isinstance(value, (bytes, bytearray)):
+            source = bytes(value); size = len(source)
+        else:
+            source = os.fspath(value); size = os.path.getsize(source)
+        if not size:
+            raise ValueError(f"{name}: the file is empty")
+        if size > _FILE_BYTES[kind]:
+            raise ValueError(f"{name}: {size:,} bytes; at most {_FILE_BYTES[kind]:,} are taken for {kind}")
+        out.append((name, kind, size, source))
+    if len(out) > 200 or len({name.lower() for name, _, _, _ in out}) != len(out):
+        raise ValueError("a report takes at most 200 files, each name once (whatever its case)")
+    return out
+
+
 class RoboDB:
     """A RoboDB API client. api_key defaults to ROBODB_API_KEY, base_url to ROBODB_BASE_URL or https://robodb.app.
     cache_dir: a folder to keep the actions and pictures of examples in, so a robot does not fetch them twice (nothing
@@ -326,6 +362,7 @@ class RoboDB:
 
     def _call(self, method, path, body=None):
         url = path if path.startswith("http") else self.base_url + path
+        search = method == "POST" and path.endswith("/examples/search")     # the one call that is counted
         data = None if body is None else json.dumps(body).encode()
         headers = {"Authorization": "Bearer " + self.api_key, "Accept": "application/json", "User-Agent": self._agent}
         if data is not None:
@@ -350,7 +387,7 @@ class RoboDB:
                     time.sleep(min(5 if wait is None else wait, 30))
                     continue
                 message = str(err.get("message", e.reason))
-                if method == "POST" and e.code >= 500 and "This search " not in message:    # RoboDB did not say whether it was counted
+                if search and e.code >= 500 and "This search " not in message:    # RoboDB did not say whether it was counted
                     message += " This search may have been counted: look at the usage before you search again."
                 raise RoboDBError(e.code, err.get("type", "error"), message, wait) from None
             except (OSError, http.client.HTTPException, ValueError) as e:       # no answer, or only a part of one
@@ -360,6 +397,8 @@ class RoboDB:
                 if free and not _is_certificate(e) and attempt < self.retries:
                     time.sleep(2)
                     continue
+                if not free and not search:     # a report that was sent and got no answer: sending it again could make two of it
+                    raise RoboDBError(0, "connection_error", f"No answer came from RoboDB. The report may have been taken. ({getattr(e, 'reason', e)})") from None
                 if not free:
                     raise RoboDBError(0, "connection_error", "No answer came from RoboDB. This search may have been counted: look at "
                                       f"the usage before you search again. ({getattr(e, 'reason', e)})") from None
@@ -392,6 +431,7 @@ class RoboDB:
         if image is not None:
             body["image"] = _image(image)
         answer = SearchResult(self._call("POST", "/api/v1/examples/search", body))
+        answer._client = self
         examples = []
         for row in answer.get("examples", []):
             ex = Example(row)
@@ -450,6 +490,109 @@ class RoboDB:
                     time.sleep(2)
                     continue
                 raise RoboDBError(0, "connection_error", _unreachable(e)) from None
+
+    def report(self, search, used, agent=None, user=None, note=None, task=None, model=None, robot=None, prompt=None,
+               steps=None, calls=None, seconds=None, client=None, files=None):
+        """Tells RoboDB how a run went that used a search. RoboDB uses reports to improve its search and does not show
+        them to other users. Not counted as a search.
+
+        search: what search() gave, or its search_id.
+        used: the examples that were put before the model (or their ids); [] when none was.
+        agent: "done" or "not_done", what the model said at the end. user: "success", "partial" or "failure", what you
+        say. One of the two is needed; note adds a few words.
+        task, model, robot: a line each. prompt: the standing instructions the model had.
+        steps: one dictionary for each call of the model, in order: "output" (what the model answered), "result" (what
+        the robot then did), "image" (the name of the picture sent with that call), "seconds". calls, seconds: how many
+        calls, and how long the run took.
+        files: the run's pictures and video, {name: a path or the bytes}, sent after the report (report_files); a
+        step's "image" is one of these names.
+        Returns {"id": the report's id, "search_id", "steps", "used", "reports_for_this_search"}, and "files" when
+        files were sent."""
+        search_id = search.get("search_id") if isinstance(search, dict) else search
+        if not isinstance(search_id, str) or not search_id:
+            raise ValueError('this search has no "search_id": RoboDB gave none, so it takes no report for it')
+        prepared = _run_files(files) if files else []      # looked at before the report is sent: a wrong file must not leave a report behind
+        if isinstance(used, (str, dict)):
+            used = [used]
+        body = dict(search_id=search_id, used=[x["id"] if isinstance(x, dict) else x for x in used],
+                    outcome={k: v for k, v in (("agent", agent), ("user", user), ("note", note)) if v is not None},
+                    client=client or self._agent)
+        for name, value in (("task", task), ("model", model), ("robot", robot), ("prompt", prompt), ("steps", steps), ("calls", calls), ("seconds", seconds)):
+            if value is not None:
+                body[name] = value
+        answer = _Answer(self._call("POST", "/api/v1/reports", body))
+        if prepared:
+            try:
+                answer["files"] = self._send_files(answer["id"], prepared)
+            except RoboDBError as e:        # the report itself was taken: say so, and how to send the files again
+                raise RoboDBError(e.status, e.type, f"The report {answer.get('id')} was taken, but not all of its files: {e.message} "
+                                  f"Send them again with report_files({answer.get('id')!r}, files).", e.retry_after) from None
+        return answer
+
+    def report_files(self, report_id, files):
+        """Sends the pictures and the video of a reported run: files is {name: a path or the bytes}, with names that
+        have no folder and end in .jpg, .jpeg, .png, .webp or .mp4. At most 200 files, a picture up to 10 MB, a video
+        up to 200 MB. Returns {name: "sent" or "already there"}. Sending the same files again is safe: what has
+        arrived is not sent twice. A file given by its path is read from the disk as it is sent."""
+        return self._send_files(report_id, _run_files(files))
+
+    def _send_files(self, report_id, prepared):
+        if not prepared:
+            return {}
+        listed = [dict(name=name, size=size, type=kind) for name, kind, size, _ in prepared]
+        links = self._call("POST", f"/api/v1/reports/{report_id}/files", dict(files=listed)).get("uploads") or {}
+        done = {}
+        for name, kind, size, source in prepared:
+            link = links.get(name) or {}
+            if link.get("done"):
+                done[name] = "already there"
+                continue
+            if not isinstance(link.get("url"), str):
+                raise RoboDBError(0, "upload_failed", f"RoboDB gave no upload link for {name}.")
+            self._put_file(name, link["url"], kind, size, source)
+            done[name] = "sent"
+        return done
+
+    def _stored(self, url, size):
+        """How many bytes of a file its upload link holds so far; `size` when it holds all of it."""
+        try:
+            with _open(url, self.timeout, data=b"", method="PUT", headers={"Content-Range": f"bytes */{size}", "Content-Length": "0", "User-Agent": self._agent}) as r:
+                r.read()
+            return size
+        except urllib.error.HTTPError as e:
+            if e.code != 308:       # 308: not all of it is there yet, and "Range" says how much is
+                raise
+            last = e.headers.get("Range", "").rpartition("-")[2]
+            return int(last) + 1 if e.headers.get("Range", "").startswith("bytes=0-") and last.isdigit() else 0
+
+    def _put_file(self, name, url, kind, size, source):
+        """Sends one file to its upload link, without the key: the link is the permission, and it is not RoboDB's
+        address. After a failure the link is asked how much arrived, and the rest is sent."""
+        for attempt in range(self.retries + 1):
+            try:
+                have = self._stored(url, size) if attempt else 0
+                if have >= size:
+                    return
+                headers = {"Content-Type": kind, "Content-Length": str(size - have), "Content-Range": f"bytes {have}-{size - 1}/{size}", "User-Agent": self._agent}
+                if isinstance(source, bytes):
+                    with _open(url, self.timeout, data=source[have:], method="PUT", headers=headers) as r:
+                        r.read()
+                else:
+                    with open(source, "rb") as f:       # read from the disk as it is sent, not held in memory
+                        f.seek(have)
+                        with _open(url, self.timeout, data=f, method="PUT", headers=headers) as r:
+                            r.read()
+                return
+            except urllib.error.HTTPError as e:
+                if e.code >= 500 and attempt < self.retries:
+                    time.sleep(2)
+                    continue
+                raise RoboDBError(e.code, "upload_failed", f"{name} was not taken by the store ({e.code}).") from None
+            except (OSError, http.client.HTTPException) as e:
+                if attempt < self.retries:
+                    time.sleep(2)
+                    continue
+                raise RoboDBError(0, "upload_failed", f"{name} could not be sent ({getattr(e, 'reason', e)}).") from None
 
     def robots(self):
         """The robot families that can be asked for: [{"id": "so101", "name": ...}, ...]."""

@@ -18,7 +18,7 @@ pip install robodb
 ```python
 from robodb import RoboDB
 
-found = RoboDB().search("put the red cube in the red box", image="scene.jpg", robot="so101", k=2)    # reads ROBODB_API_KEY
+found = RoboDB().search("put the red cube in the red box", image="scene.jpg", robot="so101", k=10, effort="high")    # reads ROBODB_API_KEY; only high effort looks at the picture
 demonstrations = found.context("anthropic")         # content blocks for your model's prompt
 ```
 

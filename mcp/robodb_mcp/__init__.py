@@ -37,7 +37,7 @@ from pydantic import Field
 import robodb
 from robodb.context import media_type, one_line, table
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 INSTRUCTIONS = """RoboDB finds recordings of robots doing a task (demonstrations), to put in the context of a model that controls a robot.
 
@@ -278,7 +278,9 @@ def search_examples(
     notes = [usage_line(found.get("usage") or {}) + "."]
     effort_used = found.get("effort") or {}
     if effort_used.get("used") and effort_used["used"] != effort_used.get("asked"):
-        notes.append(f"This search ran at {effort_used['used']} effort: RoboDB could not give the effort asked for just now.")
+        why = one_line(effort_used.get("reason") or "", 200).rstrip(". ") or "RoboDB could not give the effort asked for just now"
+        asked = f", not {effort_used['asked']}" if effort_used.get("asked") else ""
+        notes.append(f"This search ran at {effort_used['used']} effort{asked}: {why}{'' if why.endswith('…') else '.'}")
     if effort_used.get("partial"):
         notes.append("RoboDB ran out of time, so only the first of these are ranked at the effort asked for.")
     if not rows:

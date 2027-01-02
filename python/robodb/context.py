@@ -1,6 +1,6 @@
 """Retrieved examples as content for a model's prompt.
 
-    found = client.search("put the red cube in the red box", image="scene.jpg", robot="so101", k=2)
+    found = client.search("put the red cube in the red box", image="scene.jpg", robot="so101", k=10, effort="high")
     blocks = found.context("anthropic")         # then your own instructions and the robot's cameras go after them
 
 For each example: its instruction, robot and length, its first and last picture, and a table of its recorded actions.

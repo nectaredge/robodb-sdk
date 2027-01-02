@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "robodb"
-version = "0.2.2"
+version = "0.2.3"
 description = "In-context examples for your robot, from the RoboDB API"
 readme = "README.md"
 requires-python = ">=3.8"

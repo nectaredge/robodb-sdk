@@ -25,7 +25,7 @@ MP4 = b"\x00\x00\x00\x18ftypisom" + b"\x00" * 12
 
 
 class StandIn(BaseHTTPRequestHandler):
-    seen, plan = [], []
+    seen, plan, stored, store_fails, store_keeps = [], [], {}, [], None
 
     def answer(self, status, data, headers=()):
         body = json.dumps(data).encode()
@@ -44,7 +44,15 @@ class StandIn(BaseHTTPRequestHandler):
         if self.path == "/api/v1/examples/search":
             return self.answer(200, dict(examples=[dict(rank=1, id="ep_1_" + "0" * 24, task="put it in", frames=dict(first=base + "/frame/1/0", last=base + "/frame/1/1"),
                                                         actions=dict(fps=30, rate=10, columns={}))],
-                                         effort=dict(asked="medium", used="medium"), usage=dict(searches_used=1, search_limit=10)))
+                                         effort=dict(asked="medium", used="medium"), usage=dict(searches_used=1, search_limit=10),
+                                         search_id="srch_" + "1" * 32))
+        if self.path.startswith("/api/v1/reports/") and self.path.endswith("/files"):
+            report = self.path.split("/")[4]
+            return self.answer(200, dict(report=report, uploads={f["name"]: dict(done=True) if f["name"] in type(self).stored else dict(url=f"{base}/upload/{report}/{f['name']}")
+                                                                for f in body["files"]}))
+        if self.path == "/api/v1/reports":
+            return self.answer(200, dict(id="rep_" + "2" * 32, search_id=body["search_id"], steps=len(body.get("steps", [])), used=len(body["used"]),
+                                         reports_for_this_search=1))
         if self.path.startswith("/api/v1/episodes/") and "/video" in self.path:
             data = MP4 + self.path.partition("?")[2].encode()
             self.send_response(200); self.send_header("Content-Type", "video/mp4"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
@@ -59,13 +67,33 @@ class StandIn(BaseHTTPRequestHandler):
 
     do_GET = do_POST = handle_any
 
+    def do_PUT(self):       # the store an upload link leads to, as a Cloud Storage upload session answers
+        cls, name = type(self), self.path.rsplit("/", 1)[1]
+        data = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        span = self.headers.get("Content-Range", "")
+        cls.seen.append(("PUT", self.path, self.headers.get("Authorization"), dict(type=self.headers.get("Content-Type"), range=span, bytes=len(data))))
+        total = int(span.rsplit("/", 1)[1])
+        if span.startswith("bytes */"):         # how much is there?
+            have = cls.stored.get(name, b"")
+            if len(have) == total:
+                return self.answer(200, {})
+            return self.answer(308, {}, [("Range", f"bytes=0-{len(have) - 1}")] if have else [])
+        if cls.store_fails:
+            status = cls.store_fails.pop(0)
+            if cls.store_keeps:                 # a connection that broke after a part had arrived
+                cls.stored[name] = data[:cls.store_keeps]
+            return self.answer(status, dict(error="no"))
+        first = int(span.split(" ")[1].split("-")[0])
+        cls.stored[name] = cls.stored.get(name, b"")[:first] + data
+        self.answer(200, {})
+
     def log_message(self, *a):
         pass
 
 
 class Client(unittest.TestCase):
     def setUp(self):
-        StandIn.seen, StandIn.plan = [], []
+        StandIn.seen, StandIn.plan, StandIn.stored, StandIn.store_fails, StandIn.store_keeps = [], [], {}, [], None
         server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn); server.daemon_threads = True
         threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=0.05), daemon=True).start()
         self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
@@ -128,6 +156,109 @@ class Client(unittest.TestCase):
             self.c.search("x")
         self.assertNotIn("may have been", caught.exception.message)
 
+    def test_a_report_names_its_search_and_what_was_used(self):
+        found = self.c.search("put it in")
+        ex = found.examples[0]
+        self.assertEqual(found.search_id, "srch_" + "1" * 32)
+        done = found.report(used=found.examples[:1], agent="done", user="partial", note="slipped once", task="put it in", model="a-model", robot="so101",
+                            prompt="You drive an arm.", steps=[dict(output="reach", result="moved", image="turn_01.jpg", seconds=8.0)], calls=1, seconds=12.5)
+        method, path, auth, body = StandIn.seen[-1]
+        self.assertEqual((method, path, auth), ("POST", "/api/v1/reports", "Bearer rdb_" + "a" * 64))
+        self.assertEqual(body, dict(search_id=found.search_id, used=[ex.id], outcome=dict(agent="done", user="partial", note="slipped once"),
+                                    client="robodb-python/" + robodb.__version__, task="put it in", model="a-model", robot="so101", prompt="You drive an arm.",
+                                    steps=[dict(output="reach", result="moved", image="turn_01.jpg", seconds=8.0)], calls=1, seconds=12.5))
+        self.assertEqual((done.id, done.steps, done.used, done.reports_for_this_search), ("rep_" + "2" * 32, 1, 1, 1))
+        # the id alone, an example by itself, and the least a report can say
+        robodb.RoboDB(api_key="rdb_" + "a" * 64, base_url=self.c.base_url, app="my-harness/0.1").report(found.search_id, ex, user="failure")
+        self.assertEqual(StandIn.seen[-1][3], dict(search_id=found.search_id, used=[ex.id], outcome=dict(user="failure"), client=f"robodb-python/{robodb.__version__} my-harness/0.1"))
+        self.c.report(found.search_id, [], agent="not_done", client="another program")
+        self.assertEqual(StandIn.seen[-1][3], dict(search_id=found.search_id, used=[], outcome=dict(agent="not_done"), client="another program"))
+
+    def test_the_files_of_a_run_go_to_their_upload_links_without_the_key(self):
+        found = self.c.search("put it in")
+        picture = os.path.join(tempfile.mkdtemp(), "turn_02.png")
+        with open(picture, "wb") as f:
+            f.write(PNG)
+        done = found.report(used=[], agent="done", files={"turn_01.jpg": b"\xff\xd8\xffjpeg-bytes", "turn_02.png": picture, "run.MP4": MP4})
+        report = "rep_" + "2" * 32
+        self.assertEqual(done.files, {"turn_01.jpg": "sent", "turn_02.png": "sent", "run.MP4": "sent"})
+        asked = [x for x in StandIn.seen if x[1].endswith("/files")]
+        self.assertEqual(asked, [("POST", f"/api/v1/reports/{report}/files", "Bearer rdb_" + "a" * 64, dict(files=[
+            dict(name="turn_01.jpg", size=13, type="image/jpeg"), dict(name="turn_02.png", size=len(PNG), type="image/png"), dict(name="run.MP4", size=len(MP4), type="video/mp4")]))])
+        puts = [x for x in StandIn.seen if x[0] == "PUT"]
+        self.assertEqual([(x[1], x[2], x[3]) for x in puts], [(f"/upload/{report}/turn_01.jpg", None, dict(type="image/jpeg", range="bytes 0-12/13", bytes=13)),
+                                                              (f"/upload/{report}/turn_02.png", None, dict(type="image/png", range=f"bytes 0-{len(PNG) - 1}/{len(PNG)}", bytes=len(PNG))),
+                                                              (f"/upload/{report}/run.MP4", None, dict(type="video/mp4", range=f"bytes 0-{len(MP4) - 1}/{len(MP4)}", bytes=len(MP4)))],
+                         "each file whole, with its type, and without the key: the link is the permission")
+        self.assertEqual(StandIn.stored, {"turn_01.jpg": b"\xff\xd8\xffjpeg-bytes", "turn_02.png": PNG, "run.MP4": MP4})
+        # again: what has arrived is not sent twice
+        StandIn.seen = []
+        self.assertEqual(self.c.report_files(report, {"turn_01.jpg": b"\xff\xd8\xffjpeg-bytes", "new.webp": b"RIFFxxxxWEBP"}), {"turn_01.jpg": "already there", "new.webp": "sent"})
+        self.assertEqual([x[1] for x in StandIn.seen if x[0] == "PUT"], [f"/upload/{report}/new.webp"])
+        self.assertEqual(self.c.report_files(report, {}), {})
+
+    def test_a_wrong_file_is_found_before_the_report_is_sent(self):
+        found = self.c.search("put it in")
+        big = os.path.join(tempfile.mkdtemp(), "big.jpg")
+        with open(big, "wb") as f:
+            f.truncate(10_000_001)
+        for files, error, word in (({"notes.txt": b"x"}, ValueError, "a picture"), ({"empty.jpg": b""}, ValueError, "is empty"), ({"run/turn_01.jpg": b"x"}, ValueError, "without a folder"),
+                                   ({".hidden.jpg": b"x"}, ValueError, "without a folder"), ({"big.jpg": big}, ValueError, "at most 10,000,000"),
+                                   ({"a.jpg": b"x", "A.JPG": b"y"}, ValueError, "each name once"), ({"gone.jpg": "/no/such/file.jpg"}, OSError, "No such file")):
+            sent = len(StandIn.seen)
+            with self.assertRaisesRegex(error, word):
+                found.report(used=[], agent="done", files=files)
+            with self.assertRaisesRegex(error, word):
+                self.c.report_files("rep_" + "2" * 32, files)
+            self.assertEqual(len(StandIn.seen), sent, "neither the report nor the list was sent")
+
+    def test_a_file_whose_sending_broke_is_taken_up_where_it_stopped_and_a_refusal_leaves_the_report(self):
+        old, robodb.time.sleep = robodb.time.sleep, lambda s: None
+        self.addCleanup(setattr, robodb.time, "sleep", old)
+        report, data = "rep_" + "2" * 32, bytes(range(40))
+        path = os.path.join(tempfile.mkdtemp(), "turn_09.jpg")
+        with open(path, "wb") as f:
+            f.write(data)
+        for source in (data, path):     # the bytes, and a file on the disk
+            StandIn.store_fails, StandIn.store_keeps, StandIn.stored, StandIn.seen = [503], 15, {}, []
+            self.assertEqual(self.c.report_files(report, {"turn_09.jpg": source}), {"turn_09.jpg": "sent"})
+            self.assertEqual([x[3]["range"] for x in StandIn.seen if x[0] == "PUT"], ["bytes 0-39/40", "bytes */40", "bytes 15-39/40"], "asked how much arrived, then sent the rest")
+            self.assertEqual(StandIn.stored["turn_09.jpg"], data)
+        StandIn.store_fails, StandIn.store_keeps, StandIn.stored, StandIn.seen = [503], None, {}, []
+        self.assertEqual(self.c.report_files(report, {"a.jpg": b"x"}), {"a.jpg": "sent"}, "nothing arrived: sent again from the start")
+        self.assertEqual([x[3]["range"] for x in StandIn.seen if x[0] == "PUT"], ["bytes 0-0/1", "bytes */1", "bytes 0-0/1"])
+        StandIn.store_fails, StandIn.store_keeps, StandIn.stored, StandIn.seen = [503], 1, {}, []
+        self.assertEqual(self.c.report_files(report, {"a.jpg": b"x"}), {"a.jpg": "sent"}, "all of it had arrived: not sent again")
+        self.assertEqual([x[3]["range"] for x in StandIn.seen if x[0] == "PUT"], ["bytes 0-0/1", "bytes */1"])
+        StandIn.store_fails, StandIn.store_keeps, StandIn.stored = [412], None, {}
+        with self.assertRaises(robodb.RoboDBError) as caught:
+            self.c.report_files(report, {"b.jpg": b"x"})
+        self.assertEqual((caught.exception.status, caught.exception.type), (412, "upload_failed"))
+        StandIn.plan = [(200, dict(id=report, search_id="srch_" + "1" * 32, steps=0, used=0, reports_for_this_search=1)),
+                        (409, dict(error=dict(type="conflict", message="This report has named other files before.")))]
+        with self.assertRaises(robodb.RoboDBError) as caught:
+            self.c.report("srch_" + "1" * 32, [], user="success", files={"c.jpg": b"x"})
+        self.assertEqual((caught.exception.status, caught.exception.type), (409, "conflict"))
+        self.assertIn(f"The report {report} was taken, but not all of its files", caught.exception.message)
+        self.assertIn(f"report_files('{report}', files)", caught.exception.message)
+
+    def test_a_search_without_an_id_takes_no_report_and_a_refused_report_says_nothing_of_counting(self):
+        found = self.c.search("put it in")
+        del found["search_id"]
+        sent = len(StandIn.seen)
+        with self.assertRaisesRegex(ValueError, 'no "search_id"'):
+            found.report(used=[], user="success")
+        self.assertEqual(len(StandIn.seen), sent, "nothing was sent")
+        for status, answer, headers, kind, wait in ((404, dict(error=dict(type="not_found", message='No search of yours has this "search_id".')), [], "not_found", None),
+                                                    (503, dict(error=dict(type="unavailable", message="RoboDB cannot take reports right now. Try again later.")), [("Retry-After", "300")], "unavailable", 300),
+                                                    (502, "<html>", [], "error", None)):
+            StandIn.plan, StandIn.seen = [(status, answer, headers)], []
+            with self.assertRaises(robodb.RoboDBError) as caught:
+                self.c.report("srch_" + "1" * 32, [], user="success")
+            self.assertEqual((caught.exception.status, caught.exception.type, len(StandIn.seen)), (status, kind, 1), "a report is sent once")
+            self.assertEqual(caught.exception.retry_after, wait)
+            self.assertNotIn("search may have been counted", caught.exception.message)
+
     def test_a_busy_answer_is_tried_again_once(self):
         StandIn.plan = [(503, dict(error=dict(type="unavailable", message="Busy. This search was not counted.")), [("Retry-After", "0")])]
         self.assertEqual(self.c.search("x").examples[0].rank, 1)
@@ -165,6 +296,11 @@ class Client(unittest.TestCase):
         with self.assertRaisesRegex(robodb.RoboDBError, "may have been counted"):
             c.search("x")
         self.assertEqual(len(sent), 1, "it may have been counted")
+        with self.assertRaises(robodb.RoboDBError) as caught:
+            c.report("srch_" + "1" * 32, [], user="success")
+        self.assertEqual((len(sent), sent[-1]), (2, "/api/v1/reports"), "a report that was sent is not sent again: it may have been taken")
+        self.assertIn("The report may have been taken", caught.exception.message); self.assertNotIn("search", caught.exception.message)
+        del sent[1]
         with self.assertRaises(robodb.RoboDBError):
             c.usage()
         self.assertEqual(len(sent), 4, "a call that is not counted is tried again")
