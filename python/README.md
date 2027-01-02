@@ -11,7 +11,7 @@ found = client.search("put the red cube in the red box", image="scene.jpg", robo
 demonstrations = found.context("anthropic")     # content blocks: pictures and recorded actions of each example
 ```
 
-A search counts against your allowance. Search once at the start of a task, not at every control step.
+A search uses one of your free searches, then costs money from your balance. Search once at the start of a task, not at every control step.
 
 `effort` is `"low"`, `"medium"` (the default) or `"high"`. Only high looks at the picture: it takes about twelve seconds
 with one, and longer when RoboDB is busy. `found.effort` says what was used: `asked`, `used`, a `reason` when they
@@ -48,7 +48,7 @@ for ex in found.examples:
     print(ex.rank, ex.task, ex.robot_name, ex.duration_s)
     actions = ex.actions()              # every step: {"fps", "timestamp", "columns": {"action": {"names", "values"}, ...}}
     picture = ex.first_frame()          # bytes; ex.last_frame() too
-print(found.usage)                      # {"searches_used": 1, "search_limit": 10}
+print(found.usage)                      # {"searches_used": 1, "search_limit": 5, "balance_usd": 0.0, "price_usd": 0.25}
 ```
 
 `client.actions(id)`, `client.frame(id, "first")`, `client.video(id, camera)` (with `timeline=True` also which recorded

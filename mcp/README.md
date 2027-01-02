@@ -11,7 +11,7 @@ at any moment of them, and saves their recorded actions and their video, with no
 | `save_actions` | Every recorded step into a new `.json` file, for code | No |
 | `save_video` | The whole recording of one camera into a new `.mp4` file | No |
 | `list_robots` | The robot families a search can be limited to | No |
-| `get_usage` | Searches used, and the limit | No |
+| `get_usage` | Free searches used, the balance and the price of a search | No |
 
 A program that drives a robot should use the [Python client](https://github.com/nectaredge/robodb-sdk/tree/main/python) instead: it puts demonstrations into
 the model's prompt itself, and recorded actions are too long to pass through a conversation.

@@ -11,7 +11,7 @@ from ROBODB_API_KEY. ROBODB_BASE_URL points it at another RoboDB.
     save_actions      every recorded step into a new file, for code (apart, so that allowing one does not allow both)
     save_video        the whole recording of one camera into a new MP4 file
     list_robots       the robot families that can be asked for
-    get_usage         searches used and the limit
+    get_usage         searches used, the limit, the balance and the price
 
 A video is the whole recording of one camera, and every frame of it is the frame of one recorded step: frame j is
 step j * every. So a moment found in the actions is a picture. Reading a frame out of a video needs the program
@@ -37,11 +37,11 @@ from pydantic import Field
 import robodb
 from robodb.context import media_type, one_line, table
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 INSTRUCTIONS = """RoboDB finds recordings of robots doing a task (demonstrations), to put in the context of a model that controls a robot.
 
-Search once at the start of a robot task, with a picture of the scene when there is one. Each search counts against a small allowance, so do not repeat a search to look at its results again: get_frames, get_actions, save_actions and save_video are free and take the ids it gave.
+Search once at the start of a robot task, with a picture of the scene when there is one. A person has a few free searches; after those each search costs the user money from their prepaid balance (get_usage says what is left and the price), so do not repeat a search to look at its results again: get_frames, get_actions, save_actions and save_video are free and take the ids it gave.
 
 To see what happens in a demonstration, read get_actions, find the moments that matter (where the gripper opens or closes, the start, the end) and ask get_frames for those moments: every frame of a recording's video is the frame of one recorded step.
 
@@ -244,7 +244,10 @@ def about(actions):
 
 def usage_line(usage):
     limit = usage.get("search_limit")
-    return f"{usage.get('searches_used')} searches used" + (", no limit" if limit is None else f" of {limit}")
+    line = f"{usage.get('searches_used')} searches used" + (", no limit" if limit is None else f" of {limit}")
+    if usage.get("price_usd") is not None:      # free searches first, then the balance
+        line += f" free; balance ${usage.get('balance_usd') or 0:.2f}, ${usage['price_usd']:.2f} a search"
+    return line
 
 
 @mcp.tool(annotations=COUNTS, structured_output=False)
@@ -256,7 +259,7 @@ def search_examples(
     k: Annotated[int, Field(description="How many demonstrations", ge=1, le=20)] = 3,
     effort: Annotated[Literal["low", "medium", "high"], Field(description="low is fastest; medium, the default, is more thorough; high looks at the results once more, with the picture, and takes about twelve seconds")] = "medium",
 ) -> str:
-    """Find recorded robot demonstrations of a task, best match first. COUNTS ONE SEARCH against the user's allowance.
+    """Find recorded robot demonstrations of a task, best match first. COUNTS ONE SEARCH: a free one, or money from the user's balance once those are used.
 
     Gives each demonstration's id, instruction, robot, length, links to its pictures and clip (a few have no last picture), its cameras, the
     cameras whose video can be had now (`videos`: frame j of one is recorded step j x every) and its licence, with whom to credit where the

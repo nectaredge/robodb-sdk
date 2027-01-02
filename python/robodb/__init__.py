@@ -37,7 +37,7 @@ import urllib.request
 
 from .context import build as _context, known_picture as _known_picture
 
-__version__ = "0.2.3"
+__version__ = "0.2.4"
 __all__ = ["RoboDB", "RoboDBError", "Example", "SearchResult"]
 
 DEFAULT_URL = "https://robodb.app"
@@ -599,5 +599,5 @@ class RoboDB:
         return self._call("GET", "/api/v1/robots")["robots"]
 
     def usage(self):
-        """{"searches_used": n, "search_limit": n or None}."""
+        """{"searches_used": free ones used, "search_limit": n or None, "balance_usd": x, "price_usd": x}."""
         return _Answer(self._call("GET", "/api/v1/usage"))
